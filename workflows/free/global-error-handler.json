@@ -1,0 +1,133 @@
+{
+  "name": "Global Error Handler",
+  "nodes": [
+    {
+      "parameters": {},
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "id": "3646c7c2-147b-49fe-be14-2544c6bf7697",
+      "name": "Error Trigger"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "399aefe1-bfbb-440c-88ed-6bf11f0cb749",
+              "name": "slackChannel",
+              "value": "#n8n-alerts",
+              "type": "string"
+            },
+            {
+              "id": "a2fd5a64-147a-42e8-a146-8265a549efbe",
+              "name": "dedupWindowMinutes",
+              "value": 30,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        0
+      ],
+      "id": "004ee3f9-d41d-422e-929e-1288e33962db",
+      "name": "Config"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Normalise the Error Trigger payload (execution errors and trigger errors).\nconst cfg = $('Config').first().json;\nconst evt = $('Error Trigger').first().json;\nconst exec = evt.execution ?? {};\nconst trig = evt.trigger ?? {};\nconst wf = evt.workflow ?? {};\nconst err = exec.error ?? trig.error ?? {};\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst workflowName = wf.name ?? 'Unknown workflow';\nconst workflowId = wf.id ?? 'unknown';\nconst failedNode = exec.lastNodeExecuted ?? err.node?.name ?? (evt.trigger ? 'Trigger' : 'Unknown node');\nconst message = String(err.message ?? err.description ?? 'No error message').slice(0, 500);\nconst executionId = exec.id ?? null;\nconst executionUrl = exec.url ?? null;\nconst mode = exec.mode ?? trig.mode ?? 'unknown';\n\n// Dedup: one alert per workflow + node + normalised message inside the window.\n// Static data persists only for production (active) executions, which is\n// exactly when Error Trigger workflows run.\nconst normalised = message.toLowerCase().replace(/\\d+/g, '#').replace(/\\s+/g, ' ').trim();\nconst fingerprint = `${workflowId}|${failedNode}|${normalised}`;\nconst windowMs = Math.max(0, Number(cfg.dedupWindowMinutes) || 0) * 60 * 1000;\nconst now = Date.now();\n\nconst store = $getWorkflowStaticData('global');\nstore.alerts = store.alerts ?? {};\nconst retentionMs = Math.max(windowMs, 24 * 60 * 60 * 1000);\nfor (const [key, entry] of Object.entries(store.alerts)) {\n  if (now - entry.lastSent > retentionMs) delete store.alerts[key];\n}\n\nconst seen = store.alerts[fingerprint];\nif (seen && windowMs > 0 && now - seen.lastSent < windowMs) {\n  seen.suppressed = (seen.suppressed ?? 0) + 1;\n  return []; // duplicate: stop here, no Slack message\n}\nconst suppressedSinceLast = seen?.suppressed ?? 0;\nstore.alerts[fingerprint] = { lastSent: now, suppressed: 0 };\n\nconst executionText = executionId\n  ? (executionUrl ? `<${executionUrl}|#${executionId}>` : `#${executionId}`)\n  : 'n/a';\n\nconst blocks = [\n  { type: 'header', text: { type: 'plain_text', text: `n8n workflow failed: ${workflowName}`.slice(0, 150) } },\n  { type: 'section', fields: [\n    { type: 'mrkdwn', text: `*Workflow*\\n${esc(workflowName)}` },\n    { type: 'mrkdwn', text: `*Failed node*\\n${esc(failedNode)}` },\n    { type: 'mrkdwn', text: `*Execution*\\n${executionText}` },\n    { type: 'mrkdwn', text: `*Mode*\\n${esc(mode)}` },\n  ] },\n  { type: 'section', text: { type: 'mrkdwn', text: '*Error*\\n```' + esc(message).replace(/```/g, \"'''\") + '```' } },\n];\nif (suppressedSinceLast > 0) {\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn',\n    text: `${suppressedSinceLast} duplicate alert(s) suppressed since the last notification.` }] });\n}\n\nreturn [{ json: {\n  slackChannel: cfg.slackChannel,\n  workflowName, workflowId, failedNode, message, executionId, executionUrl, mode,\n  fingerprint, suppressedSinceLast,\n  alertText: `n8n: ${workflowName} failed at \"${failedNode}\": ${message}`.slice(0, 300),\n  slackBlocks: { blocks },\n} }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "8a53aa92-7d24-4170-b86d-9c338b670ebb",
+      "name": "Build Alert & Dedup"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.slackChannel }}",
+          "mode": "name"
+        },
+        "messageType": "block",
+        "blocksUi": "={{ JSON.stringify($json.slackBlocks) }}",
+        "text": "={{ $json.alertText }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "8be9441f-7876-4c39-af0e-02dab4d6ceef",
+      "name": "Send Slack Alert",
+      "credentials": {
+        "slackApi": {
+          "name": "Slack Alert Account"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Build Alert & Dedup",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Alert & Dedup": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "tags": []
+}

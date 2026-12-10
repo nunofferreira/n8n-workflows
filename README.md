@@ -1,48 +1,227 @@
-# n8n Workflows
+# n8n Workflows: Free Tier
 
-Self-hosted n8n with external Python/JS task runners, plus workflows exported as code.
+Production-minded n8n workflows exported as code. Every workflow runs on a self-hosted
+**n8n 2.x** with **external Python/JS task runners** in Docker. Each one has credentials
+referenced by placeholder name, settings in one `Config` node, no saved test data, and a
+validator that runs before anything is committed.
+
+> **Want the full production bundle?** AI alert triage, PR review + release notes, RAG
+> knowledge-base sync, lead enrichment with human approval gates and more.
+> **[Get the DevTools Hub kits →](https://devtools-hub-2se.pages.dev/kits/)**
 
 ## Contents
 
-| Path | Description |
+| Path | What it does |
 | --- | --- |
-| `workflows/quote-triage.json` | Webhook (`POST /webhook/quote-triage`) → enrich via HTTP → Python scoring → route to expedited or standard queue. |
-| `workflows/global-error-handler.json` | Error Trigger workflow; set as the error workflow for `quote-triage`. |
-| `docker-compose.yml` | n8n + external task runners. |
-| `.env.example` | Template for required environment variables. |
+| [`workflows/free/global-error-handler.json`](workflows/free/global-error-handler.json) | Error Trigger → structured, deduplicated Slack alert (workflow, failed node, error, execution link). |
+| [`workflows/free/quote-triage.json`](workflows/free/quote-triage.json) | Authenticated webhook → customer lookup → Python scoring → Slack alert (expedited) or queue API (standard) → JSON status response. |
+| [`workflows/free/ai-pr-summarizer-lite.json`](workflows/free/ai-pr-summarizer-lite.json) | Signed GitHub PR webhook → AI Agent + Structured Output Parser (summary, risk, files) → PR comment. |
+| [`scripts/validate_workflows.py`](scripts/validate_workflows.py) | Hygiene and secret checks for every workflow JSON file. |
+| [`docker-compose.yml`](docker-compose.yml) | n8n + external task runners, both pinned to `2.47.7`. |
+| [`.env.example`](.env.example) | Every environment variable the stack reads. |
 
-## Setup
+## Self-hosted n8n with Python task runners
+
+The Compose stack runs n8n with **external task runners** (`N8N_RUNNERS_MODE=external`). Code
+nodes run in a separate `n8nio/runners` container, which gives you native Python
+(`pythonNative`) and isolated JavaScript instead of running user code inside the n8n
+process. Both images are pinned to the same version: the runner and broker must match, so
+bump both tags together.
 
 ```powershell
-Copy-Item .env.example .env   # then set a strong N8N_RUNNERS_AUTH_TOKEN
+Copy-Item .env.example .env   # then set a strong N8N_RUNNERS_AUTH_TOKEN (openssl rand -hex 32)
 docker volume create n8n_data
 docker compose up -d
 ```
 
 Open http://localhost:5678.
 
-## Importing workflows
+| Variable | Required | Purpose |
+| --- | --- | --- |
+| `N8N_RUNNERS_AUTH_TOKEN` | yes | Shared secret between n8n's task broker and the runners. |
+| `GENERIC_TIMEZONE` | no (`Europe/Lisbon`) | Timezone for schedules and timestamps. |
+| `N8N_EDITOR_BASE_URL` | no (`http://localhost:5678`) | Used to build execution links in error alerts. |
+| `WEBHOOK_URL` | no (`http://localhost:5678/`) | Public webhook base URL. Set it to your tunnel or domain so GitHub and Slack can reach you. |
 
-Import the error handler first so the `errorWorkflow` reference in `quote-triage` resolves.
+The runner container also sets `NODE_FUNCTION_ALLOW_BUILTIN=crypto` so Code nodes can verify
+webhook signatures.
 
-From the editor: **Workflows → Import from File**. Or via CLI:
+**Deploying beyond localhost?** See the
+[DevTools Hub self-hosting and deployment guides](https://devtools-hub-2se.pages.dev/guides/langgraph-agent-on-railway/)
+(Railway walkthrough). Still choosing a platform? Read
+[n8n vs Make vs Zapier](https://devtools-hub-2se.pages.dev/compare/n8n-vs-make-vs-zapier/).
 
-```powershell
-docker compose cp workflows n8n:/tmp/workflows
-docker compose exec n8n n8n import:workflow --separate --input=/tmp/workflows
+## Importing the workflows
+
+1. Import the files from **Workflows → Import from File**, or use the CLI:
+
+   ```powershell
+   docker compose cp workflows/free n8n:/tmp/free
+   docker compose exec n8n n8n import:workflow --separate --input=/tmp/free
+   ```
+
+2. Create the credentials the workflows reference by name (**Credentials → Add**). Then open each
+   node with a warning and select the credential.
+
+   | Credential name | Type | Used by |
+   | --- | --- | --- |
+   | `Slack Alert Account` | Slack API (bot token, `chat:write`) | Global Error Handler, Quote Triage |
+   | `Quote Triage Webhook Auth` | Header Auth (e.g. name `X-API-Key`, long random value) | Quote Triage |
+   | `GitHub PR Bot` | GitHub API (token with *Pull requests: read* and *Issues: write*) | AI PR Summarizer |
+   | `Anthropic Account` | Anthropic API | AI PR Summarizer |
+
+3. Edit each workflow's **`Config`** node (or the constants at the top of **Verify Signature**
+   for the PR summarizer).
+4. Activate **Global Error Handler** first. Then, in each other workflow, open
+   **Settings → Error workflow** and pick *Global Error Handler*. The exports deliberately
+   carry no `errorWorkflow` ID, because IDs differ on every instance.
+5. Activate the workflows. They are exported with `"active": false`.
+
+On Windows, call `curl.exe` (not the PowerShell `curl` alias) for the examples below.
+
+---
+
+### Global Error Handler
+
+`Error Trigger → Config → Build Alert & Dedup → Send Slack Alert`
+
+- Extracts the workflow name and ID, the failed node, the error message, the execution ID and
+  the execution URL. It also handles errors thrown by a trigger itself, which have no execution.
+- **Dedup:** repeated failures with the same workflow, node and normalised message inside
+  `dedupWindowMinutes` are suppressed. The next alert reports how many were skipped. State is
+  kept in workflow static data, which n8n persists for production executions only.
+- Sends Slack Block Kit (header, fields, error block) with a plain-text fallback and 3 retries.
+
+| `Config` field | Default | Meaning |
+| --- | --- | --- |
+| `slackChannel` | `#n8n-alerts` | Channel to post to (invite the bot first). |
+| `dedupWindowMinutes` | `30` | `0` disables dedup. |
+
+**Test it:** Error Trigger workflows only fire for *production* executions. To test, create a
+small workflow with a Webhook trigger followed by a **Stop and Error** node and set its error
+workflow to *Global Error Handler*. Activate it, then call its production URL twice:
+
+```bash
+curl -X POST http://localhost:5678/webhook/<your-test-path>
 ```
 
-## Exporting changes
+The first call posts an alert. The second call is suppressed.
+
+---
+
+### Quote Triage
+
+`Webhook (Header Auth) → Config → Customer Lookup ⟶ Merge → Score Quote (Python) → Is Expedited?`
+`→ Alert Sales (Slack) | Log to Standard Queue (HTTP) → Respond to Webhook`
+
+- **Auth:** requests without the header configured in `Quote Triage Webhook Auth` get a `403`.
+- **Lookup:** `GET {customerLookupUrl}/{customer_id}`. If the lookup fails, the quote is still
+  scored and the response reports `customer_lookup_ok: false`. If your CRM needs auth, add a
+  credential to the **Customer Lookup** node.
+- **Scoring (Python):** `qty` safely defaults to `0` when it is missing, non-numeric or
+  negative. A quote is *expedited* when `qty ≥ expeditedQtyThreshold` or the notes contain an
+  urgent keyword. `requires_cad` is set when the notes mention CAD.
+- **Routing:** expedited quotes post to Slack. Standard quotes are POSTed as JSON to
+  `queueLogUrl`. Swap that node for Google Sheets, Airtable or your ticketing API as needed.
+
+| `Config` field | Default |
+| --- | --- |
+| `customerLookupUrl` | `https://crm.example.com/api/customers` |
+| `queueLogUrl` | `https://queue.example.com/api/quotes` |
+| `slackChannel` | `#sales-expedited` |
+| `expeditedQtyThreshold` | `50` |
+| `urgentKeywords` | `urgent,asap,rush,expedite` |
+
+```bash
+curl -X POST http://localhost:5678/webhook/quote-triage \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: <value from Quote Triage Webhook Auth>" \
+  -d '{"customer_id":"CUST-1001","sku":"SKU-LINEAR-GUIDE-20","qty":50,"notes":"Need CAD drawings, urgent delivery"}'
+```
+
+Response:
+
+```json
+{
+  "status": "accepted",
+  "priority": "expedited",
+  "reasons": ["qty >= 50", "keywords: urgent"],
+  "requires_cad": true,
+  "customer_lookup_ok": true,
+  "missing_fields": []
+}
+```
+
+`status` is `needs_review` when `customer_id` or `sku` is missing, and `routing_failed` if the
+Slack or queue call failed after retries.
+
+---
+
+### AI PR Summarizer (Lite)
+
+`GitHub PR Webhook → Verify Signature → Respond to GitHub → Should Summarise? → Fetch PR Files`
+`→ Build Review Context → AI Agent (Claude + Structured Output Parser) → Build Comment → Post PR Comment`
+
+- **Security:** checks GitHub's `X-Hub-Signature-256` HMAC over the raw request body with a
+  constant-time compare. Unsigned or badly signed requests get a `401` and never reach the model.
+  PR text is treated as untrusted input in the system prompt.
+- **Scope:** handles `pull_request` events with action `opened`, `reopened` or
+  `ready_for_review`. It skips drafts and replies `200` to GitHub's `ping`.
+- **Output:** the Structured Output Parser enforces `summary`, `risk_level`
+  (`low`/`medium`/`high`), `risk_reasons` and `files_touched[]`. The workflow posts these as a
+  PR comment.
+- Diffs are truncated (50 files, 1,500 characters per file, 30,000 in total) to bound token cost.
+  The chat model is `claude-sonnet-5-5`. Change it in **Claude Chat Model**, or swap in any other
+  chat-model node.
+
+**Setup:**
+
+1. Set `WEBHOOK_SECRET` at the top of the **Verify Signature** Code node.
+2. In GitHub, open **Repo → Settings → Webhooks → Add webhook**:
+   - Payload URL: `{WEBHOOK_URL}webhook/github-pr-summary`
+   - Content type: `application/json`
+   - Secret: the same value as `WEBHOOK_SECRET`
+   - Events: *Pull requests*
+
+**Test with a signed request** (use a real open PR so the GitHub API calls succeed):
+
+```bash
+SECRET='your-webhook-secret'
+BODY='{"action":"opened","repository":{"name":"my-repo","owner":{"login":"my-org"}},"pull_request":{"number":42,"title":"Add retry to payment client","body":"Adds exponential backoff.","draft":false,"user":{"login":"dev"},"base":{"ref":"main"},"head":{"ref":"feat/retry"},"additions":120,"deletions":8,"changed_files":3}}'
+SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" | sed 's/^.* //')
+
+curl -X POST http://localhost:5678/webhook/github-pr-summary \
+  -H "Content-Type: application/json" \
+  -H "X-GitHub-Event: pull_request" \
+  -H "X-Hub-Signature-256: sha256=$SIG" \
+  --data-binary "$BODY"
+```
+
+The lite version posts a new comment for each handled event. The paid
+[PR review and release-notes kit](https://devtools-hub-2se.pages.dev/kits/) updates a single
+comment in place, reviews on every push, adds inline suggestions and drafts release notes.
+
+---
+
+## Contributing and exporting changes
+
+Export from n8n, strip instance data, then validate:
 
 ```powershell
 docker compose exec n8n n8n export:workflow --all --separate --pretty --output=/tmp/export
-docker compose cp n8n:/tmp/export/. workflows/
+docker compose cp n8n:/tmp/export/. workflows/free/
+python scripts/validate_workflows.py
 ```
 
-## Test request
+Raw exports carry `id`, `versionId`, `meta.instanceId`, `"active": true`, saved test data
+and credential IDs. The validator fails until these are removed, and it also checks for
+hard-coded secrets and orphaned nodes. Exit code `1` means at least one file failed.
 
-```powershell
-Invoke-RestMethod -Method Post -Uri http://localhost:5678/webhook/quote-triage `
-  -ContentType 'application/json' `
-  -Body '{"customer_id":"DE-4092","sku":"LX20-LINEAR-GUIDE","qty":50,"notes":"Need 3D CAD confirmation and urgent delivery"}'
-```
+## Full production bundle
+
+The free tier shows the patterns. The **DevTools Hub production bundle** applies them to
+the workflows teams actually run: AI agent observability and alert triage, PR review and
+release automation, RAG knowledge-base sync, lead enrichment with human approval gates,
+an MCP tool gateway, LLM cost monitoring, and more.
+
+**[Browse the kits →](https://devtools-hub-2se.pages.dev/kits/)**

@@ -1,11 +1,16 @@
 services:
   n8n:
-    image: docker.n8n.io/n8nio/n8n:latest
+    # Keep this tag identical to the task-runners tag below: runner and broker
+    # versions must match. Bump both together.
+    image: docker.n8n.io/n8nio/n8n:2.47.7
     ports:
       - "5678:5678"
     environment:
-      - GENERIC_TIMEZONE=Europe/Lisbon
-      - TZ=Europe/Lisbon
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Europe/Lisbon}
+      - TZ=${GENERIC_TIMEZONE:-Europe/Lisbon}
+      # Public base URLs: used for webhook URLs and the execution links in error alerts.
+      - N8N_EDITOR_BASE_URL=${N8N_EDITOR_BASE_URL:-http://localhost:5678}
+      - WEBHOOK_URL=${WEBHOOK_URL:-http://localhost:5678/}
       - N8N_RUNNERS_MODE=external
       - N8N_RUNNERS_BROKER_LISTEN_ADDRESS=0.0.0.0
       - N8N_RUNNERS_AUTH_TOKEN=${N8N_RUNNERS_AUTH_TOKEN:?Set N8N_RUNNERS_AUTH_TOKEN in .env}
@@ -17,6 +22,9 @@ services:
     environment:
       - N8N_RUNNERS_TASK_BROKER_URI=http://n8n:5679
       - N8N_RUNNERS_AUTH_TOKEN=${N8N_RUNNERS_AUTH_TOKEN:?Set N8N_RUNNERS_AUTH_TOKEN in .env}
+      - GENERIC_TIMEZONE=${GENERIC_TIMEZONE:-Europe/Lisbon}
+      # ai-pr-summarizer-lite verifies GitHub webhook signatures with Node's crypto module.
+      - NODE_FUNCTION_ALLOW_BUILTIN=crypto
     depends_on:
       - n8n
 

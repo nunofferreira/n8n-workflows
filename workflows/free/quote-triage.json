@@ -1,0 +1,341 @@
+{
+  "name": "Quote Triage",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "quote-triage",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "0f1327d0-29d4-4133-9f3c-835baf666d31",
+      "name": "Webhook",
+      "webhookId": "594da6d6-9bb1-42bf-97ff-1529a9b1d9db",
+      "credentials": {
+        "httpHeaderAuth": {
+          "name": "Quote Triage Webhook Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "b12455f3-9a58-493e-8054-e851103a62be",
+              "name": "customerLookupUrl",
+              "value": "https://crm.example.com/api/customers",
+              "type": "string"
+            },
+            {
+              "id": "c1648486-f26e-4d8a-b0dc-5b3f66f6541a",
+              "name": "queueLogUrl",
+              "value": "https://queue.example.com/api/quotes",
+              "type": "string"
+            },
+            {
+              "id": "6357ecd5-fba3-4630-a5ee-60701e7fe5cd",
+              "name": "slackChannel",
+              "value": "#sales-expedited",
+              "type": "string"
+            },
+            {
+              "id": "bc9f175e-0c2e-4a14-8d48-1bdbdebe42a2",
+              "name": "expeditedQtyThreshold",
+              "value": 50,
+              "type": "number"
+            },
+            {
+              "id": "978cc922-fd39-4577-9aeb-3967ac0b5ab5",
+              "name": "urgentKeywords",
+              "value": "urgent,asap,rush,expedite",
+              "type": "string"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        0
+      ],
+      "id": "d528fcca-beb1-4bb6-bf02-65685a93001b",
+      "name": "Config"
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.customerLookupUrl }}/{{ encodeURIComponent($json.body.customer_id ?? '') }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        448,
+        -96
+      ],
+      "id": "6020b456-6983-4751-8254-23653e7b801a",
+      "name": "Customer Lookup",
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combineBy": "combineByPosition",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3.2,
+      "position": [
+        672,
+        0
+      ],
+      "id": "a7294ad7-a62c-47db-83b3-04f494977b6e",
+      "name": "Merge"
+    },
+    {
+      "parameters": {
+        "language": "pythonNative",
+        "pythonCode": "# Inputs: Merge output = customer lookup response + webhook payload + Config values.\ndata = _items[0]['json']\nbody = data.get('body') or {}\nif not isinstance(body, dict):\n    body = {}\n\n\ndef to_int(value, default=0):\n    # Missing, blank, non-numeric, NaN/inf or negative values fall back to default.\n    try:\n        n = int(float(str(value).strip()))\n    except (TypeError, ValueError, OverflowError):\n        return default\n    return n if n >= 0 else default\n\n\nqty = to_int(body.get('qty'))\nnotes = str(body.get('notes') or '').lower()\nthreshold = to_int(data.get('expeditedQtyThreshold'), 50)\nkeywords = [k.strip().lower() for k in str(data.get('urgentKeywords') or '').split(',') if k.strip()]\n\nreasons = []\nif threshold > 0 and qty >= threshold:\n    reasons.append('qty >= ' + str(threshold))\nmatched = [k for k in keywords if k in notes]\nif matched:\n    reasons.append('keywords: ' + ', '.join(matched))\n\ntokens = [t.strip('.,;:!?()[]\"\\'') for t in notes.split()]\ncompany = data.get('company')\naccount_name = company.get('name') if isinstance(company, dict) else None\nmissing = [f for f in ('customer_id', 'sku') if not body.get(f)]\n\nreturn [{\n    'json': {\n        'customer_id': body.get('customer_id'),\n        'sku': body.get('sku'),\n        'qty': qty,\n        'account_name': account_name or data.get('name') or 'Unknown',\n        'contact_email': data.get('email'),\n        'priority': 'expedited' if reasons else 'standard',\n        'priority_reasons': reasons,\n        'requires_cad': 'cad' in tokens,\n        'customer_lookup_ok': 'error' not in data,\n        'missing_fields': missing,\n        'slackChannel': data.get('slackChannel'),\n        'queueLogUrl': data.get('queueLogUrl'),\n    }\n}]\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        896,
+        0
+      ],
+      "id": "3dd534a1-03d5-4888-a49b-ab967f40f3e2",
+      "name": "Score Quote"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "11833926-7771-4512-abef-8b76a92b8c2f",
+              "leftValue": "={{ $json.priority }}",
+              "rightValue": "expedited",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1120,
+        0
+      ],
+      "id": "cdb34cde-469b-4c1a-afa7-cd518a0076b4",
+      "name": "Is Expedited?"
+    },
+    {
+      "parameters": {
+        "select": "channel",
+        "channelId": {
+          "__rl": true,
+          "value": "={{ $json.slackChannel }}",
+          "mode": "name"
+        },
+        "text": "=:zap: *Expedited quote request*\n*Customer:* {{ $json.customer_id }} ({{ $json.account_name }})\n*SKU:* {{ $json.sku }} x {{ $json.qty }}\n*Why:* {{ $json.priority_reasons.join('; ') }}\n*CAD required:* {{ $json.requires_cad ? 'yes' : 'no' }}{{ $json.missing_fields.length ? '\\n*Missing fields:* ' + $json.missing_fields.join(', ') : '' }}",
+        "otherOptions": {
+          "includeLinkToWorkflow": false
+        }
+      },
+      "type": "n8n-nodes-base.slack",
+      "typeVersion": 2.2,
+      "position": [
+        1344,
+        -96
+      ],
+      "id": "022f2547-93df-4b2c-85a3-efb44db0f4c7",
+      "name": "Alert Sales (Expedited)",
+      "credentials": {
+        "slackApi": {
+          "name": "Slack Alert Account"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.queueLogUrl }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ customer_id: $json.customer_id, sku: $json.sku, qty: $json.qty, account_name: $json.account_name, contact_email: $json.contact_email, priority: $json.priority, requires_cad: $json.requires_cad, missing_fields: $json.missing_fields, received_at: $now.toISO() }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1344,
+        96
+      ],
+      "id": "1b681785-3e04-4597-8737-bf4ccf955fd3",
+      "name": "Log to Standard Queue",
+      "onError": "continueRegularOutput",
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: $json.error ? 'routing_failed' : ($('Score Quote').first().json.missing_fields.length ? 'needs_review' : 'accepted'), priority: $('Score Quote').first().json.priority, reasons: $('Score Quote').first().json.priority_reasons, requires_cad: $('Score Quote').first().json.requires_cad, customer_lookup_ok: $('Score Quote').first().json.customer_lookup_ok, missing_fields: $('Score Quote').first().json.missing_fields }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1568,
+        0
+      ],
+      "id": "ee32e44c-a677-4727-a076-c3c723652418",
+      "name": "Respond to Webhook"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Customer Lookup",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Customer Lookup": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Score Quote",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Score Quote": {
+      "main": [
+        [
+          {
+            "node": "Is Expedited?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Expedited?": {
+      "main": [
+        [
+          {
+            "node": "Alert Sales (Expedited)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Log to Standard Queue",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alert Sales (Expedited)": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log to Standard Queue": {
+      "main": [
+        [
+          {
+            "node": "Respond to Webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "tags": []
+}
