@@ -49,7 +49,7 @@ webhook signatures.
 **Deploying beyond localhost?** See the
 [DevTools Hub self-hosting and deployment guides](https://devtools-hub-2se.pages.dev/guides/langgraph-agent-on-railway/)
 (Railway walkthrough). Still choosing a platform? Read
-[n8n vs Make vs Zapier](https://devtools-hub-2se.pages.dev/compare/n8n-vs-make-vs-zapier/).
+[n8n vs Make vs Zapier](https://devtools-hub-2se.pages.dev/guides/n8n-vs-make-vs-zapier-for-ai-agents/).
 
 ## Importing the workflows
 
