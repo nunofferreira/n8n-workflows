@@ -7,7 +7,3 @@
 
 # Local tooling
 .codesight/
-
-# Paid bundle: never published to the public repo
-workflows/paid/
-dist/

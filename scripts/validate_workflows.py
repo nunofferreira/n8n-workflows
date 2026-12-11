@@ -43,8 +43,12 @@ SECRET_PATTERNS = {
 }
 
 # Literal assignments in Code nodes, e.g. const API_KEY = 'abc123'.
+# The string literal must be the whole right-hand side, so `has_secret = 'x' in d` or
+# `token = 'Bearer ' + value` are not flagged, while `const API_KEY = 'abc123';` still is.
 CODE_SECRET_RE = re.compile(
-    r"""\b[A-Z0-9_]*(SECRET|TOKEN|PASSWORD|API_?KEY)[A-Z0-9_]*\s*=\s*['"]([^'"]+)['"]""", re.I
+    r"""\b(?P<name>[A-Z0-9_]*(?:SECRET|TOKEN|PASSWORD|API_?KEY)[A-Z0-9_]*)\s*=(?!=)\s*"""
+    r"""[rRbBuU]?(?P<q>['"`])(?P<value>[^'"`\n]+)(?P=q)\s*(?=$|[;,)\]}]|#|//)""",
+    re.I | re.M,
 )
 # Parameter names that must hold an expression or placeholder, never a literal value.
 SECRET_KEY_RE = re.compile(r"(secret|password|passwd|token|api[_-]?key|auth[_-]?key)$", re.I)
@@ -175,8 +179,11 @@ def check_workflow(path: Path) -> tuple[list[str], list[str]]:
                 errors.append(f"node {n!r}: parameter {p} holds a literal secret-like value")
             if key in ("jsCode", "pythonCode", "code"):
                 for m in CODE_SECRET_RE.finditer(value):
-                    if not PLACEHOLDER_RE.search(m.group(2)):
-                        errors.append(f"node {n!r}: code assigns a literal to {m.group(0).split('=')[0].strip()}")
+                    literal = m.group("value")
+                    if m.group("q") == "`" and "${" in literal:
+                        continue  # template literal with interpolation is not a literal secret
+                    if not PLACEHOLDER_RE.search(literal):
+                        errors.append(f"node {n!r}: code assigns a literal to {m.group('name')}")
 
     # ---- connections -------------------------------------------------------------
     incoming: dict[str, int] = {n: 0 for n in names}

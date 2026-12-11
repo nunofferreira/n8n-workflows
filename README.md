@@ -13,11 +13,11 @@ validator that runs before anything is committed.
 
 | Path | What it does |
 | --- | --- |
-| [`workflows/free/global-error-handler.json`](workflows/free/global-error-handler.json) | Error Trigger → structured, deduplicated Slack alert (workflow, failed node, error, execution link). |
-| [`workflows/free/quote-triage.json`](workflows/free/quote-triage.json) | Authenticated webhook → customer lookup → Python scoring → Slack alert (expedited) or queue API (standard) → JSON status response. |
-| [`workflows/free/ai-pr-summarizer-lite.json`](workflows/free/ai-pr-summarizer-lite.json) | Signed GitHub PR webhook → AI Agent + Structured Output Parser (summary, risk, files) → PR comment. |
-| [`workflows/free/webhook-postgres-ingestor.json`](workflows/free/webhook-postgres-ingestor.json) | Header-authenticated webhook → payload validation → idempotent Postgres upsert (`ON CONFLICT DO UPDATE`) → JSON response (`200` / `400` / `500`). |
-| [`workflows/free/rss-changelog-digest.json`](workflows/free/rss-changelog-digest.json) | Weekday schedule → RSS feeds → Postgres seen-item dedup → AI Agent + Structured Output Parser → Slack digest. |
+| [`workflows/global-error-handler.json`](workflows/global-error-handler.json) | Error Trigger → structured, deduplicated Slack alert (workflow, failed node, error, execution link). |
+| [`workflows/quote-triage.json`](workflows/quote-triage.json) | Authenticated webhook → customer lookup → Python scoring → Slack alert (expedited) or queue API (standard) → JSON status response. |
+| [`workflows/ai-pr-summarizer-lite.json`](workflows/ai-pr-summarizer-lite.json) | Signed GitHub PR webhook → AI Agent + Structured Output Parser (summary, risk, files) → PR comment. |
+| [`workflows/webhook-postgres-ingestor.json`](workflows/webhook-postgres-ingestor.json) | Header-authenticated webhook → payload validation → idempotent Postgres upsert (`ON CONFLICT DO UPDATE`) → JSON response (`200` / `400` / `500`). |
+| [`workflows/rss-changelog-digest.json`](workflows/rss-changelog-digest.json) | Weekday schedule → RSS feeds → Postgres seen-item dedup → AI Agent + Structured Output Parser → Slack digest. |
 | [`scripts/validate_workflows.py`](scripts/validate_workflows.py) | Hygiene and secret checks for every workflow JSON file. |
 | [`docker-compose.yml`](docker-compose.yml) | n8n + external task runners, both pinned to `2.47.7`. |
 | [`.env.example`](.env.example) | Every environment variable the stack reads. |
@@ -59,8 +59,8 @@ Code nodes can verify webhook signatures.
 1. Import the files from **Workflows → Import from File**, or use the CLI:
 
    ```powershell
-   docker compose cp workflows/free n8n:/tmp/free
-   docker compose exec n8n n8n import:workflow --separate --input=/tmp/free
+   docker compose cp workflows n8n:/tmp/workflows
+   docker compose exec n8n n8n import:workflow --separate --input=/tmp/workflows
    ```
 
 2. Create the credentials the workflows reference by name (**Credentials → Add**). Then open each
@@ -271,7 +271,7 @@ Export from n8n, strip instance data, then validate:
 
 ```powershell
 docker compose exec n8n n8n export:workflow --all --separate --pretty --output=/tmp/export
-docker compose cp n8n:/tmp/export/. workflows/free/
+docker compose cp n8n:/tmp/export/. workflows/
 python scripts/validate_workflows.py
 ```
 
