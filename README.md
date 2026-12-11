@@ -41,13 +41,14 @@ Open http://localhost:5678.
 | `N8N_RUNNERS_AUTH_TOKEN` | yes | Shared secret between n8n's task broker and the runners. |
 | `GENERIC_TIMEZONE` | no (`Europe/Lisbon`) | Timezone for schedules and timestamps. |
 | `N8N_EDITOR_BASE_URL` | no (`http://localhost:5678`) | Used to build execution links in error alerts. |
-| `WEBHOOK_URL` | no (`http://localhost:5678/`) | Public webhook base URL. Set it to your tunnel or domain so GitHub and Slack can reach you. |
+| `N8N_WEBHOOK_URL` | no (`http://localhost:5678/`) | Public webhook base URL. Set it to your tunnel or domain so GitHub and Slack can reach you. |
 
-The runner container also sets `NODE_FUNCTION_ALLOW_BUILTIN=crypto` so Code nodes can verify
-webhook signatures.
+The runner container mounts [`n8n-task-runners.json`](n8n-task-runners.json) as its launcher
+config. Its JavaScript runner sets `NODE_FUNCTION_ALLOW_BUILTIN=crypto` in `env-overrides`, so
+Code nodes can verify webhook signatures.
 
 **Deploying beyond localhost?** See the
-[DevTools Hub self-hosting and deployment guides](https://devtools-hub-2se.pages.dev/guides/langgraph-agent-on-railway/)
+[DevTools Hub self-hosting and deployment guides](https://devtools-hub-2se.pages.dev/guides/self-hosting-n8n-on-railway)
 (Railway walkthrough). Still choosing a platform? Read
 [n8n vs Make vs Zapier](https://devtools-hub-2se.pages.dev/guides/n8n-vs-make-vs-zapier-for-ai-agents/).
 
@@ -195,7 +196,7 @@ Slack or queue call failed after retries.
 
 1. Set `WEBHOOK_SECRET` at the top of the **Verify Signature** Code node.
 2. In GitHub, open **Repo → Settings → Webhooks → Add webhook**:
-   - Payload URL: `{WEBHOOK_URL}webhook/github-pr-summary`
+   - Payload URL: `{N8N_WEBHOOK_URL}webhook/github-pr-summary`
    - Content type: `application/json`
    - Secret: the same value as `WEBHOOK_SECRET`
    - Events: *Pull requests*
