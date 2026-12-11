@@ -125,6 +125,7 @@
       "name": "Fetch PR Files",
       "credentials": {
         "githubApi": {
+          "id": null,
           "name": "GitHub PR Bot"
         }
       },
@@ -186,6 +187,7 @@
       "name": "Claude Chat Model",
       "credentials": {
         "anthropicApi": {
+          "id": null,
           "name": "Anthropic Account"
         }
       }
@@ -253,6 +255,7 @@
       "name": "Post PR Comment",
       "credentials": {
         "githubApi": {
+          "id": null,
           "name": "GitHub PR Bot"
         }
       },

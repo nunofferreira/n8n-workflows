@@ -13,7 +13,7 @@ Checks:
   * no instance-specific identifiers (meta.instanceId, workflow id, settings.errorWorkflow)
   * no leftover test-run data (request headers, webhook test URLs, browser/shell user agents)
   * no hard-coded secrets (known token formats, literal values in secret-named fields)
-  * credential references carry a placeholder name only, never a database id
+  * credential references are {"id": null, "name": <placeholder>}, never a database id
   * connections reference real nodes and every non-trigger node is wired in
 """
 from __future__ import annotations
@@ -161,8 +161,12 @@ def check_workflow(path: Path) -> tuple[list[str], list[str]]:
             elif ref.get("id"):
                 errors.append(
                     f"node {n!r}: credential {cred_type} references database id {ref['id']!r}; "
-                    "keep only the name"
+                    'use "id": null with the placeholder name'
                 )
+            elif "id" not in ref:
+                # Without an explicit null id, n8n's importer binds the first credential of
+                # this type instead of resolving by name (observed on n8n 2.47.7).
+                errors.append(f'node {n!r}: credential {cred_type} must set "id": null so import resolves it by name')
 
         for p, key, value in walk_params(node.get("parameters") or {}):
             if not isinstance(value, str) or not value:

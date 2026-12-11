@@ -27,6 +27,18 @@
               "name": "dedupWindowMinutes",
               "value": 30,
               "type": "number"
+            },
+            {
+              "id": "21791490-a0cb-4313-889e-b48f604f6b60",
+              "name": "dedupBackend",
+              "value": "n8n",
+              "type": "string"
+            },
+            {
+              "id": "08edd064-4208-4fb0-adf4-bab0bae3c9b5",
+              "name": "redisKeyPrefix",
+              "value": "n8n:error-alert:",
+              "type": "string"
             }
           ]
         },
@@ -44,7 +56,7 @@
     },
     {
       "parameters": {
-        "jsCode": "// Normalise the Error Trigger payload (execution errors and trigger errors).\nconst cfg = $('Config').first().json;\nconst evt = $('Error Trigger').first().json;\nconst exec = evt.execution ?? {};\nconst trig = evt.trigger ?? {};\nconst wf = evt.workflow ?? {};\nconst err = exec.error ?? trig.error ?? {};\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst workflowName = wf.name ?? 'Unknown workflow';\nconst workflowId = wf.id ?? 'unknown';\nconst failedNode = exec.lastNodeExecuted ?? err.node?.name ?? (evt.trigger ? 'Trigger' : 'Unknown node');\nconst message = String(err.message ?? err.description ?? 'No error message').slice(0, 500);\nconst executionId = exec.id ?? null;\nconst executionUrl = exec.url ?? null;\nconst mode = exec.mode ?? trig.mode ?? 'unknown';\n\n// Dedup: one alert per workflow + node + normalised message inside the window.\n// Static data persists only for production (active) executions, which is\n// exactly when Error Trigger workflows run.\nconst normalised = message.toLowerCase().replace(/\\d+/g, '#').replace(/\\s+/g, ' ').trim();\nconst fingerprint = `${workflowId}|${failedNode}|${normalised}`;\nconst windowMs = Math.max(0, Number(cfg.dedupWindowMinutes) || 0) * 60 * 1000;\nconst now = Date.now();\n\nconst store = $getWorkflowStaticData('global');\nstore.alerts = store.alerts ?? {};\nconst retentionMs = Math.max(windowMs, 24 * 60 * 60 * 1000);\nfor (const [key, entry] of Object.entries(store.alerts)) {\n  if (now - entry.lastSent > retentionMs) delete store.alerts[key];\n}\n\nconst seen = store.alerts[fingerprint];\nif (seen && windowMs > 0 && now - seen.lastSent < windowMs) {\n  seen.suppressed = (seen.suppressed ?? 0) + 1;\n  return []; // duplicate: stop here, no Slack message\n}\nconst suppressedSinceLast = seen?.suppressed ?? 0;\nstore.alerts[fingerprint] = { lastSent: now, suppressed: 0 };\n\nconst executionText = executionId\n  ? (executionUrl ? `<${executionUrl}|#${executionId}>` : `#${executionId}`)\n  : 'n/a';\n\nconst blocks = [\n  { type: 'header', text: { type: 'plain_text', text: `n8n workflow failed: ${workflowName}`.slice(0, 150) } },\n  { type: 'section', fields: [\n    { type: 'mrkdwn', text: `*Workflow*\\n${esc(workflowName)}` },\n    { type: 'mrkdwn', text: `*Failed node*\\n${esc(failedNode)}` },\n    { type: 'mrkdwn', text: `*Execution*\\n${executionText}` },\n    { type: 'mrkdwn', text: `*Mode*\\n${esc(mode)}` },\n  ] },\n  { type: 'section', text: { type: 'mrkdwn', text: '*Error*\\n```' + esc(message).replace(/```/g, \"'''\") + '```' } },\n];\nif (suppressedSinceLast > 0) {\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn',\n    text: `${suppressedSinceLast} duplicate alert(s) suppressed since the last notification.` }] });\n}\n\nreturn [{ json: {\n  slackChannel: cfg.slackChannel,\n  workflowName, workflowId, failedNode, message, executionId, executionUrl, mode,\n  fingerprint, suppressedSinceLast,\n  alertText: `n8n: ${workflowName} failed at \"${failedNode}\": ${message}`.slice(0, 300),\n  slackBlocks: { blocks },\n} }];\n"
+        "jsCode": "// Normalise the Error Trigger payload (execution errors and trigger errors) and build dedup keys.\nconst cfg = $('Config').first().json;\nconst evt = $('Error Trigger').first().json;\nconst exec = evt.execution ?? {};\nconst trig = evt.trigger ?? {};\nconst wf = evt.workflow ?? {};\nconst err = exec.error ?? trig.error ?? {};\n\nconst esc = (s) => String(s ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');\n\nconst workflowName = wf.name ?? 'Unknown workflow';\nconst workflowId = wf.id ?? 'unknown';\nconst failedNode = exec.lastNodeExecuted ?? err.node?.name ?? (evt.trigger ? 'Trigger' : 'Unknown node');\nconst message = String(err.message ?? err.description ?? 'No error message').slice(0, 500);\nconst executionId = exec.id ?? null;\nconst executionUrl = exec.url ?? null;\nconst mode = exec.mode ?? trig.mode ?? 'unknown';\n\n// Fingerprint: same workflow + node + message (digits and whitespace normalised) = same alert.\nconst normalised = message.toLowerCase().replace(/\\d+/g, '#').replace(/\\s+/g, ' ').trim();\nconst fingerprint = `${workflowId}|${failedNode}|${normalised}`;\nlet h = 0x811c9dc5; // FNV-1a: short, stable key without needing the crypto module\nfor (let i = 0; i < fingerprint.length; i++) { h ^= fingerprint.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }\nconst fp = `${workflowId}:${h.toString(16).padStart(8, '0')}`;\n\n// dedupBackend = 'redis': atomic INCR + TTL, correct even when failures arrive at the same instant.\n// dedupBackend = 'n8n': Remove Duplicates with a time-bucketed key. No extra infrastructure, but n8n\n// records seen keys at the end of a run, so repeats arriving while an alert is in flight can pass.\nconst windowMin = Math.max(0, Number(cfg.dedupWindowMinutes) || 0);\nconst windowMs = windowMin * 60 * 1000;\nconst now = Date.now();\nconst unique = `${executionId ?? 'trigger'}|${now}|${Math.random().toString(36).slice(2)}`;\nconst dedupKey = windowMs > 0 ? `${fp}|${Math.floor(now / windowMs)}` : unique; // window 0 = never suppress\nconst useRedis = windowMs > 0 && String(cfg.dedupBackend ?? 'n8n').trim().toLowerCase() === 'redis';\n\nconst executionText = executionId\n  ? (executionUrl ? `<${executionUrl}|#${executionId}>` : `#${executionId}`)\n  : 'n/a';\n\nconst blocks = [\n  { type: 'header', text: { type: 'plain_text', text: `n8n workflow failed: ${workflowName}`.slice(0, 150) } },\n  { type: 'section', fields: [\n    { type: 'mrkdwn', text: `*Workflow*\\n${esc(workflowName)}` },\n    { type: 'mrkdwn', text: `*Failed node*\\n${esc(failedNode)}` },\n    { type: 'mrkdwn', text: `*Execution*\\n${executionText}` },\n    { type: 'mrkdwn', text: `*Mode*\\n${esc(mode)}` },\n  ] },\n  { type: 'section', text: { type: 'mrkdwn', text: '*Error*\\n```' + esc(message).replace(/```/g, \"'''\") + '```' } },\n];\nif (windowMs > 0) {\n  blocks.push({ type: 'context', elements: [{ type: 'mrkdwn',\n    text: `Repeats of this error are suppressed for ${windowMin} min.` }] });\n}\n\nreturn [{ json: {\n  slackChannel: cfg.slackChannel,\n  workflowName, workflowId, failedNode, message, executionId, executionUrl, mode,\n  fingerprint: fp,\n  dedup_key: dedupKey,\n  use_redis: useRedis,\n  redis_key: `${cfg.redisKeyPrefix ?? 'n8n:error-alert:'}${fp}`,\n  dedup_ttl_seconds: Math.max(1, Math.round(windowMs / 1000)),\n  alertText: `n8n: ${workflowName} failed at \"${failedNode}\": ${message}`.slice(0, 300),\n  slackBlocks: { blocks },\n} }];\n"
       },
       "type": "n8n-nodes-base.code",
       "typeVersion": 2,
@@ -53,19 +65,162 @@
         0
       ],
       "id": "8a53aa92-7d24-4170-b86d-9c338b670ebb",
-      "name": "Build Alert & Dedup"
+      "name": "Build Alert"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "fd20869e-8fa6-403e-9cc2-fe9db932bcd4",
+              "leftValue": "={{ $json.use_redis }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        672,
+        0
+      ],
+      "id": "f4ba20bc-c65a-4e98-97ce-55b44e65a2b1",
+      "name": "Redis Dedup?"
+    },
+    {
+      "parameters": {
+        "operation": "incr",
+        "key": "={{ $json.redis_key }}",
+        "expire": true,
+        "ttl": "={{ $json.dedup_ttl_seconds }}"
+      },
+      "type": "n8n-nodes-base.redis",
+      "typeVersion": 1,
+      "position": [
+        896,
+        -112
+      ],
+      "id": "99839f0e-abe9-47ff-8f09-b566fb164d88",
+      "name": "Redis INCR",
+      "credentials": {
+        "redis": {
+          "id": null,
+          "name": "Redis Account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "disabled": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "36f3c3e3-5f34-477c-a393-e43505aaa4c6",
+              "leftValue": "={{ $json.redis_key === undefined }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1120,
+        -112
+      ],
+      "id": "9783a5a3-26cc-4e1f-aa86-509a84f1aeb2",
+      "name": "Redis Node Enabled?"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "dfdd4849-3e18-424d-a14f-4b09d5f346cb",
+              "leftValue": "={{ Object.values($json)[0] === 1 }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1344,
+        -208
+      ],
+      "id": "76bc7e02-5b18-45e5-a9f4-d09697bc9226",
+      "name": "First in Window?"
+    },
+    {
+      "parameters": {
+        "operation": "removeItemsSeenInPreviousExecutions",
+        "logic": "removeItemsWithAlreadySeenKeyValues",
+        "dedupeValue": "={{ $json.dedup_key }}",
+        "options": {
+          "scope": "node",
+          "historySize": 10000
+        }
+      },
+      "type": "n8n-nodes-base.removeDuplicates",
+      "typeVersion": 2,
+      "position": [
+        1344,
+        112
+      ],
+      "id": "09b965f2-6e26-4bda-b233-f10fcdb2e520",
+      "name": "Drop Repeat Alerts",
+      "onError": "continueErrorOutput"
     },
     {
       "parameters": {
         "select": "channel",
         "channelId": {
           "__rl": true,
-          "value": "={{ $json.slackChannel }}",
+          "value": "={{ $('Build Alert').first().json.slackChannel }}",
           "mode": "name"
         },
         "messageType": "block",
-        "blocksUi": "={{ JSON.stringify($json.slackBlocks) }}",
-        "text": "={{ $json.alertText }}",
+        "blocksUi": "={{ JSON.stringify($('Build Alert').first().json.slackBlocks) }}",
+        "text": "={{ $('Build Alert').first().json.alertText }}",
         "otherOptions": {
           "includeLinkToWorkflow": false
         }
@@ -73,13 +228,14 @@
       "type": "n8n-nodes-base.slack",
       "typeVersion": 2.2,
       "position": [
-        672,
+        1568,
         0
       ],
       "id": "8be9441f-7876-4c39-af0e-02dab4d6ceef",
       "name": "Send Slack Alert",
       "credentials": {
         "slackApi": {
+          "id": null,
           "name": "Slack Alert Account"
         }
       },
@@ -105,15 +261,99 @@
       "main": [
         [
           {
-            "node": "Build Alert & Dedup",
+            "node": "Build Alert",
             "type": "main",
             "index": 0
           }
         ]
       ]
     },
-    "Build Alert & Dedup": {
+    "Build Alert": {
       "main": [
+        [
+          {
+            "node": "Redis Dedup?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis Dedup?": {
+      "main": [
+        [
+          {
+            "node": "Redis INCR",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Drop Repeat Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis INCR": {
+      "main": [
+        [
+          {
+            "node": "Redis Node Enabled?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redis Node Enabled?": {
+      "main": [
+        [
+          {
+            "node": "First in Window?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Drop Repeat Alerts",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "First in Window?": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    },
+    "Drop Repeat Alerts": {
+      "main": [
+        [
+          {
+            "node": "Send Slack Alert",
+            "type": "main",
+            "index": 0
+          }
+        ],
         [
           {
             "node": "Send Slack Alert",

@@ -20,6 +20,7 @@
       "webhookId": "594da6d6-9bb1-42bf-97ff-1529a9b1d9db",
       "credentials": {
         "httpHeaderAuth": {
+          "id": null,
           "name": "Quote Triage Webhook Auth"
         }
       }
@@ -179,6 +180,7 @@
       "name": "Alert Sales (Expedited)",
       "credentials": {
         "slackApi": {
+          "id": null,
           "name": "Slack Alert Account"
         }
       },

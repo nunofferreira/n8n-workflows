@@ -69,6 +69,7 @@ webhook signatures.
    | `Quote Triage Webhook Auth` | Header Auth (e.g. name `X-API-Key`, long random value) | Quote Triage |
    | `GitHub PR Bot` | GitHub API (token with *Pull requests: read* and *Issues: write*) | AI PR Summarizer |
    | `Anthropic Account` | Anthropic API | AI PR Summarizer |
+   | `Redis Account` | Redis (optional) | Global Error Handler, only with `dedupBackend = redis` |
 
 3. Edit each workflow's **`Config`** node (or the constants at the top of **Verify Signature**
    for the PR summarizer).
@@ -83,19 +84,35 @@ On Windows, call `curl.exe` (not the PowerShell `curl` alias) for the examples b
 
 ### Global Error Handler
 
-`Error Trigger → Config → Build Alert & Dedup → Send Slack Alert`
+`Error Trigger → Config → Build Alert → Redis Dedup?`
+`→ Redis INCR → First in Window? | Drop Repeat Alerts → Send Slack Alert`
 
 - Extracts the workflow name and ID, the failed node, the error message, the execution ID and
   the execution URL. It also handles errors thrown by a trigger itself, which have no execution.
-- **Dedup:** repeated failures with the same workflow, node and normalised message inside
-  `dedupWindowMinutes` are suppressed. The next alert reports how many were skipped. State is
-  kept in workflow static data, which n8n persists for production executions only.
+- **Dedup:** repeated failures with the same workflow, node and normalised message (digits
+  and whitespace ignored) inside `dedupWindowMinutes` are suppressed. Pick a backend with
+  `dedupBackend`:
+
+  | `dedupBackend` | How it works | Trade-off |
+  | --- | --- | --- |
+  | `n8n` (default) | **Remove Duplicates** node with a time-bucketed key. | No extra infrastructure. n8n records a key only when the run ends, so failures arriving at the same instant can each alert. A repeat that crosses a window boundary alerts again. |
+  | `redis` | Atomic `INCR` with a TTL of `dedupWindowMinutes`. | Simultaneous failures collapse into one alert. Each repeat refreshes the TTL, so a long failure storm produces one alert. Needs a Redis instance. |
+
+  If the dedup step itself fails, the alert is sent rather than dropped. If Redis is
+  unreachable, n8n waits for it to reconnect, so alerts are delayed, not lost.
 - Sends Slack Block Kit (header, fields, error block) with a plain-text fallback and 3 retries.
+
+**Switching to Redis:** create a `Redis Account` credential, open **Redis INCR**, select it, and
+enable the node (it ships disabled, so you can publish without a Redis credential). Then set
+`dedupBackend` to `redis`. If you set `redis` but leave the node disabled, the workflow falls
+back to `n8n` dedup.
 
 | `Config` field | Default | Meaning |
 | --- | --- | --- |
 | `slackChannel` | `#n8n-alerts` | Channel to post to (invite the bot first). |
 | `dedupWindowMinutes` | `30` | `0` disables dedup. |
+| `dedupBackend` | `n8n` | `n8n` or `redis` (see above). |
+| `redisKeyPrefix` | `n8n:error-alert:` | Prefix for Redis keys when `dedupBackend = redis`. |
 
 **Test it:** Error Trigger workflows only fire for *production* executions. To test, create a
 small workflow with a Webhook trigger followed by a **Stop and Error** node and set its error
