@@ -16,6 +16,8 @@ validator that runs before anything is committed.
 | [`workflows/free/global-error-handler.json`](workflows/free/global-error-handler.json) | Error Trigger → structured, deduplicated Slack alert (workflow, failed node, error, execution link). |
 | [`workflows/free/quote-triage.json`](workflows/free/quote-triage.json) | Authenticated webhook → customer lookup → Python scoring → Slack alert (expedited) or queue API (standard) → JSON status response. |
 | [`workflows/free/ai-pr-summarizer-lite.json`](workflows/free/ai-pr-summarizer-lite.json) | Signed GitHub PR webhook → AI Agent + Structured Output Parser (summary, risk, files) → PR comment. |
+| [`workflows/free/webhook-postgres-ingestor.json`](workflows/free/webhook-postgres-ingestor.json) | Header-authenticated webhook → payload validation → idempotent Postgres upsert (`ON CONFLICT DO UPDATE`) → JSON response (`200` / `400` / `500`). |
+| [`workflows/free/rss-changelog-digest.json`](workflows/free/rss-changelog-digest.json) | Weekday schedule → RSS feeds → Postgres seen-item dedup → AI Agent + Structured Output Parser → Slack digest. |
 | [`scripts/validate_workflows.py`](scripts/validate_workflows.py) | Hygiene and secret checks for every workflow JSON file. |
 | [`docker-compose.yml`](docker-compose.yml) | n8n + external task runners, both pinned to `2.47.7`. |
 | [`.env.example`](.env.example) | Every environment variable the stack reads. |
@@ -70,7 +72,10 @@ Code nodes can verify webhook signatures.
    | `Quote Triage Webhook Auth` | Header Auth (e.g. name `X-API-Key`, long random value) | Quote Triage |
    | `GitHub PR Bot` | GitHub API (token with *Pull requests: read* and *Issues: write*) | AI PR Summarizer |
    | `Anthropic Account` | Anthropic API | AI PR Summarizer |
-   | `Redis Account` | Redis (optional) | Global Error Handler, only with `dedupBackend = redis` |
+   | `Ingest Webhook Auth` | Header Auth | Webhook to Postgres Ingestor |
+| `Postgres Account` | Postgres | Webhook to Postgres Ingestor, RSS Changelog Digest |
+| `Anthropic Account` | Anthropic API | also used by RSS Changelog Digest |
+| `Redis Account` | Redis (optional) | Global Error Handler, only with `dedupBackend = redis` |
 
 3. Edit each workflow's **`Config`** node (or the constants at the top of **Verify Signature**
    for the PR summarizer).
@@ -124,6 +129,45 @@ curl -X POST http://localhost:5678/webhook/<your-test-path>
 ```
 
 The first call posts an alert. The second call is suppressed.
+
+---
+
+### Webhook to Postgres Idempotent Ingestor
+
+`Webhook (Header Auth) → Config → Validate Payload → Valid? → Upsert Event (Postgres) → Respond 200 | Respond 500`
+`Valid? (no) → Respond 400`
+
+- Create the `ingested_events` table first (the DDL is in the workflow's **Setup Notes** sticky).
+- `POST /webhook/ingest-event` with `{"event_id","event_type","occurred_at","data":{…},"source"}`.
+  `event_id` is the idempotency key: a retry updates the same row instead of adding a new one.
+- An event with an older `occurred_at` than the stored row is ignored (`ignored_stale`).
+- Responses: `200` (`created`, `updated` or `ignored_stale`), `400` with an `errors` list, `500` if
+  Postgres is unreachable (the sender should retry).
+
+| `Config` field | Default |
+| --- | --- |
+| `allowedEventTypes` | `order.created,order.updated,user.signed_up` (empty = allow any) |
+| `maxPayloadBytes` | `65536` |
+
+---
+
+### Scheduled RSS and Changelog Digest
+
+`Schedule → Config → Split Feeds → Read Feed → Collect Candidates → Find Unseen (Postgres) → Build Prompt`
+`→ Has New Items? → AI Agent (Claude + Structured Output Parser) → Build Digest → Post Digest → Mark Seen (Postgres)`
+
+- Create the `rss_seen_items` table first (DDL in **Setup Notes**).
+- Runs weekdays at 08:00. Items already in `rss_seen_items` are skipped, and new ones are recorded
+  **only after Slack accepts the digest**, so a failed run is retried next time.
+- Titles and links in the digest come from the feeds, never from the model. If the model call fails,
+  the digest falls back to plain headlines. One dead feed is reported in the digest footer. If
+  every feed fails, the run fails so your error workflow fires.
+
+| `Config` field | Default |
+| --- | --- |
+| `feedUrls` | comma-separated RSS/Atom URLs |
+| `slackChannel` | `#changelog-digest` |
+| `lookbackDays` / `maxCandidates` / `maxItems` | `7` / `60` / `15` |
 
 ---
 

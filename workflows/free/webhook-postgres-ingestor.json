@@ -1,0 +1,277 @@
+{
+  "name": "Webhook to Postgres Idempotent Ingestor",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "ingest-event",
+        "authentication": "headerAuth",
+        "responseMode": "responseNode",
+        "options": {}
+      },
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2.2,
+      "position": [
+        0,
+        0
+      ],
+      "id": "f7b1f686-7e78-525c-aa4f-f4e240df6cbe",
+      "name": "Webhook",
+      "webhookId": "d5c89f14-3761-5613-941c-f7df68e61169",
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": null,
+          "name": "Ingest Webhook Auth"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8682d726-4a83-53ed-b688-fa2f36e5f07a",
+              "name": "allowedEventTypes",
+              "value": "order.created,order.updated,user.signed_up",
+              "type": "string"
+            },
+            {
+              "id": "dda0b6e8-20a7-5dfa-b630-58c444c3a74c",
+              "name": "maxPayloadBytes",
+              "value": 65536,
+              "type": "number"
+            }
+          ]
+        },
+        "includeOtherFields": true,
+        "options": {}
+      },
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        224,
+        0
+      ],
+      "id": "48d1b1af-0bd8-51bc-8d8b-529151b7cd6e",
+      "name": "Config"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Input: Webhook output merged with Config values.\nconst cfg = $input.first().json;\nconst body = cfg.body;\nconst reject = (errors) => [{ json: { valid: false, errors } }];\n\nif (!body || typeof body !== 'object' || Array.isArray(body)) return reject(['body must be a JSON object']);\n\nconst errors = [];\nconst allowed = String(cfg.allowedEventTypes ?? '').split(',').map((s) => s.trim()).filter(Boolean);\n\nconst eventId = typeof body.event_id === 'string' ? body.event_id.trim() : '';\nif (!eventId) errors.push('event_id is required (non-empty string)');\nelse if (eventId.length > 128 || !/^[A-Za-z0-9._:-]+$/.test(eventId)) errors.push('event_id must be 1-128 characters of A-Z a-z 0-9 . _ : -');\n\nconst eventType = typeof body.event_type === 'string' ? body.event_type.trim() : '';\nif (!eventType) errors.push('event_type is required (non-empty string)');\nelse if (allowed.length && !allowed.includes(eventType)) errors.push(`event_type must be one of: ${allowed.join(', ')}`);\n\nlet occurredAt = null;\nif (typeof body.occurred_at !== 'string' || Number.isNaN(Date.parse(body.occurred_at))) errors.push('occurred_at must be an ISO 8601 timestamp');\nelse occurredAt = new Date(body.occurred_at).toISOString();\n\nlet payloadJson = '{}';\nif (!body.data || typeof body.data !== 'object' || Array.isArray(body.data)) errors.push('data must be a JSON object');\nelse {\n  payloadJson = JSON.stringify(body.data);\n  const max = Number(cfg.maxPayloadBytes) || 65536;\n  if (Buffer.byteLength(payloadJson, 'utf8') > max) errors.push(`data exceeds ${max} bytes`);\n}\n\nif (errors.length) return reject(errors);\nreturn [{ json: { valid: true, event_id: eventId, event_type: eventType, occurred_at: occurredAt,\n  source: String(body.source ?? 'unknown').slice(0, 64), payload_json: payloadJson } }];\n"
+      },
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        448,
+        0
+      ],
+      "id": "7f1fe7a2-8c00-5b26-92c0-f772701bee72",
+      "name": "Validate Payload"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "leftValue": "={{ $json.valid }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              },
+              "id": "b4167f23-6304-5405-89bb-2bf95334af25"
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        672,
+        0
+      ],
+      "id": "7aa4f9ed-6f4d-5da4-a9a7-c594b551e6c9",
+      "name": "Valid?"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO ingested_events\n  (event_id, event_type, occurred_at, source, payload, receive_count, first_received_at, last_received_at)\nVALUES ($1, $2, $3::timestamptz, $4, $5::jsonb, 1, now(), now())\nON CONFLICT (event_id) DO UPDATE SET\n  event_type       = EXCLUDED.event_type,\n  occurred_at      = EXCLUDED.occurred_at,\n  source           = EXCLUDED.source,\n  payload          = EXCLUDED.payload,\n  receive_count    = ingested_events.receive_count + 1,\n  last_received_at = now()\nWHERE ingested_events.occurred_at <= EXCLUDED.occurred_at\nRETURNING event_id, (xmax = 0) AS inserted, receive_count;",
+        "options": {
+          "queryReplacement": "={{ [$json.event_id, $json.event_type, $json.occurred_at, $json.source, $json.payload_json] }}"
+        }
+      },
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.6,
+      "position": [
+        896,
+        0
+      ],
+      "id": "d896b94e-d8c2-5425-be4e-13337e76486d",
+      "name": "Upsert Event",
+      "credentials": {
+        "postgres": {
+          "id": null,
+          "name": "Postgres Account"
+        }
+      },
+      "onError": "continueErrorOutput",
+      "alwaysOutputData": true,
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1000
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: $json.event_id ? ($json.inserted ? 'created' : 'updated') : 'ignored_stale', event_id: $('Validate Payload').first().json.event_id, receive_count: $json.receive_count ?? null }) }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        -88.0
+      ],
+      "id": "3e522912-445d-504a-a816-11d0ce1ccb58",
+      "name": "Respond 200"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'error', message: 'storage unavailable, retry later' }) }}",
+        "options": {
+          "responseCode": 500
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        1120,
+        105.6
+      ],
+      "id": "c7968760-fc43-5a39-bfdc-a5e2d815ee81",
+      "name": "Respond 500"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ JSON.stringify({ status: 'rejected', errors: $json.errors }) }}",
+        "options": {
+          "responseCode": 400
+        }
+      },
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1.1,
+      "position": [
+        896,
+        246.39999999999998
+      ],
+      "id": "9c856bcb-c393-55d1-8454-3431cca83e57",
+      "name": "Respond 400"
+    },
+    {
+      "parameters": {
+        "content": "## Webhook to Postgres Idempotent Ingestor\nCreate the table once:\n```\nCREATE TABLE ingested_events (\n  event_id text PRIMARY KEY,\n  event_type text NOT NULL,\n  occurred_at timestamptz NOT NULL,\n  source text,\n  payload jsonb NOT NULL,\n  receive_count int NOT NULL DEFAULT 1,\n  first_received_at timestamptz NOT NULL DEFAULT now(),\n  last_received_at timestamptz NOT NULL DEFAULT now()\n);\n```\nRe-sending an `event_id` updates the row instead of duplicating it. An event older than the stored one is ignored.",
+        "height": 380,
+        "width": 620
+      },
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        0,
+        -404.79999999999995
+      ],
+      "id": "93e15894-2656-5eb0-b757-1166998fd7b0",
+      "name": "Setup Notes"
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Config": {
+      "main": [
+        [
+          {
+            "node": "Validate Payload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validate Payload": {
+      "main": [
+        [
+          {
+            "node": "Valid?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Valid?": {
+      "main": [
+        [
+          {
+            "node": "Upsert Event",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 400",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Event": {
+      "main": [
+        [
+          {
+            "node": "Respond 200",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Respond 500",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate"
+  },
+  "tags": []
+}
