@@ -279,11 +279,9 @@ Raw exports carry `id`, `versionId`, `meta.instanceId`, `"active": true`, saved 
 and credential IDs. The validator fails until these are removed, and it also checks for
 hard-coded secrets and orphaned nodes. Exit code `1` means at least one file failed.
 
-## Full production bundle
+## Self-Hosting Guides, Calculators & Complete Suite
 
-The free tier shows the patterns. The **DevTools Hub production bundle** applies them to
-the workflows teams actually run: AI agent observability and alert triage, PR review and
-release automation, RAG knowledge-base sync, lead enrichment with human approval gates,
-an MCP tool gateway, LLM cost monitoring, and more.
-
-**[Browse the kits →](https://devtools-hub-2se.pages.dev/kits/)**
+- [n8n Self-Hosted vs. Cloud Cost Calculator](https://devtools-hub-2se.pages.dev/calculators/n8n-self-hosted-vs-cloud) — Break-even math comparing VPS hosting against n8n Cloud execution tiers.
+- [DevOps, Docker & CI/CD Engineering Pack](https://devtools-hub-2se.pages.dev/kits/devops-cicd-prompt-pack) — 100 prompt workflows for Dockerfiles, GitHub Actions, Terraform, and OpenTelemetry.
+- [n8n Production Workflow Bundle](https://devtools-hub-2se.pages.dev/kits) — 16 hardened n8n 2.47.7 workflows across AI Agents/MCP/RAG and DevOps/Incident Ops, plus a Docker Compose stack.
+- [All-Access Complete Bundle](https://devtools-hub-2se.pages.dev/kits/complete-bundle) — All 3 prompt packs (330 workflows) and all 16 n8n workflows in one package.
