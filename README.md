@@ -285,3 +285,7 @@ hard-coded secrets and orphaned nodes. Exit code `1` means at least one file fai
 - [DevOps, Docker & CI/CD Engineering Pack](https://devtools-hub-2se.pages.dev/kits/devops-cicd-prompt-pack) — 100 prompt workflows for Dockerfiles, GitHub Actions, Terraform, and OpenTelemetry.
 - [n8n Production Workflow Bundle](https://devtools-hub-2se.pages.dev/kits) — 16 hardened n8n 2.47.7 workflows across AI Agents/MCP/RAG and DevOps/Incident Ops, plus a Docker Compose stack.
 - [All-Access Complete Bundle](https://devtools-hub-2se.pages.dev/kits/complete-bundle) — All 3 prompt packs (330 workflows) and all 16 n8n workflows in one package.
+
+## License
+
+Released under the [MIT License](./LICENSE).
