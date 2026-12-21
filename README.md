@@ -73,9 +73,9 @@ Code nodes can verify webhook signatures.
    | `GitHub PR Bot` | GitHub API (token with *Pull requests: read* and *Issues: write*) | AI PR Summarizer |
    | `Anthropic Account` | Anthropic API | AI PR Summarizer |
    | `Ingest Webhook Auth` | Header Auth | Webhook to Postgres Ingestor |
-| `Postgres Account` | Postgres | Webhook to Postgres Ingestor, RSS Changelog Digest |
-| `Anthropic Account` | Anthropic API | also used by RSS Changelog Digest |
-| `Redis Account` | Redis (optional) | Global Error Handler, only with `dedupBackend = redis` |
+   | `Postgres Account` | Postgres | Webhook to Postgres Ingestor, RSS Changelog Digest |
+   | `Anthropic Account` | Anthropic API | also used by RSS Changelog Digest |
+   | `Redis Account` | Redis (optional) | Global Error Handler, only with `dedupBackend = redis` |
 
 3. Edit each workflow's **`Config`** node (or the constants at the top of **Verify Signature**
    for the PR summarizer).
@@ -279,9 +279,13 @@ Raw exports carry `id`, `versionId`, `meta.instanceId`, `"active": true`, saved 
 and credential IDs. The validator fails until these are removed, and it also checks for
 hard-coded secrets and orphaned nodes. Exit code `1` means at least one file failed.
 
-## Self-Hosting Guides, Calculators & Complete Suite
+## Related Tools & Guides
 
-- [n8n Self-Hosted vs. Cloud Cost Calculator](https://devtools-hub-2se.pages.dev/calculators/n8n-self-hosted-vs-cloud) — Break-even math comparing VPS hosting against n8n Cloud execution tiers.
+- [n8n Self-Hosted vs. Cloud Cost Calculator](https://devtools-hub-2se.pages.dev/calculators/n8n-self-hosted-vs-cloud) — Compares n8n Cloud plans with self-hosting on Railway, Hetzner or DigitalOcean and shows the break-even execution volume.
+- [DevTools Hub guides](https://devtools-hub-2se.pages.dev/guides) — Integration guides and comparisons, including self-hosting n8n on Railway and n8n vs Make, Zapier and Temporal.
+
+## Production Kits
+
 - [DevOps, Docker & CI/CD Engineering Pack](https://devtools-hub-2se.pages.dev/kits/devops-cicd-prompt-pack) — 100 prompt workflows for Dockerfiles, GitHub Actions, Terraform, and OpenTelemetry.
 - [n8n Production Workflow Bundle](https://devtools-hub-2se.pages.dev/kits) — 16 hardened n8n 2.47.7 workflows across AI Agents/MCP/RAG and DevOps/Incident Ops, plus a Docker Compose stack.
 - [All-Access Complete Bundle](https://devtools-hub-2se.pages.dev/kits/complete-bundle) — All 3 prompt packs (330 workflows) and all 16 n8n workflows in one package.
